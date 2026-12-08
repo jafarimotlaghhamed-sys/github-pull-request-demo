@@ -1,0 +1,110 @@
+name: Educational Code Review
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: 'Pull Request number'
+        required: true
+        type: number
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Review Python code
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+        run: |
+          python3 <<'PY'
+          import os
+          import json
+          import ast
+          import base64
+          import subprocess
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          number = os.environ["PR_NUMBER"]
+          endpoint = f"repos/{repo}/pulls/{number}"
+
+          def api(path, payload=None):
+              command = ["gh", "api", path]
+              if payload is not None:
+                  command += ["--method", "POST", "--input", "-"]
+              return json.loads(subprocess.check_output(
+                  command,
+                  input=json.dumps(payload) if payload else None,
+                  text=True
+              ))
+
+          pr = api(endpoint)
+
+          assert pr["state"] == "open"
+          assert pr["head"]["ref"] == "code-review-demo"
+          assert pr["head"]["repo"]["full_name"] == repo
+
+          sha = pr["head"]["sha"]
+
+          file = api(
+              f"repos/{repo}/contents/calculator.py?ref={sha}"
+          )
+
+          source = base64.b64decode(file["content"]).decode()
+          tree = ast.parse(source)
+
+          initial = ast.parse(
+              "def average(x):\n"
+              "    return sum(x) / len(x)\n"
+              "grades = [18, 15, 20, 17]\n"
+              "print(average(grades))"
+          )
+
+          corrected = ast.parse(
+              "def average(grades):\n"
+              "    if not grades:\n"
+              "        raise ValueError('Grades list cannot be empty')\n"
+              "    return sum(grades) / len(grades)\n"
+              "grades = [18, 15, 20, 17]\n"
+              "print(average(grades))"
+          )
+
+          if ast.dump(tree) == ast.dump(initial):
+              review = {
+                  "commit_id": sha,
+                  "event": "REQUEST_CHANGES",
+                  "body": "Educational automated review: please address the two comments before merging.",
+                  "comments": [
+                      {
+                          "path": "calculator.py",
+                          "position": 1,
+                          "body": "Please rename x to grades to improve readability."
+                      },
+                      {
+                          "path": "calculator.py",
+                          "position": 2,
+                          "body": "Please handle empty lists to prevent ZeroDivisionError. Raise a descriptive ValueError."
+                      }
+                  ]
+              }
+          elif ast.dump(tree) == ast.dump(corrected):
+              review = {
+                  "commit_id": sha,
+                  "event": "APPROVE",
+                  "body": "Educational automated review: naming and empty-list handling have been corrected. Approved."
+              }
+          else:
+              review = {
+                  "commit_id": sha,
+                  "event": "COMMENT",
+                  "body": "The code differs from the expected exercise. Further review is needed."
+              }
+
+          result = api(endpoint + "/reviews", review)
+          print(result["state"])
+          PY
